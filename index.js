@@ -16,23 +16,6 @@ const downloadMp3 = require("./bot-src/download-mp3");
 
 const botName = (process.env.BOT_NAME || "WhatsApp Music Bot").trim();
 
-const emailUser = (
-  process.env.EMAIL_USER ||
-  process.env.GMAIL_USER ||
-  ""
-).trim();
-
-const emailPass = (
-  process.env.EMAIL_PASS ||
-  process.env.GMAIL_APP_PASSWORD ||
-  ""
-).replace(/["'\s]/g, "");
-
-const emailTo = (
-  process.env.EMAIL_TO ||
-  process.env.TO_EMAIL ||
-  emailUser
-).trim();
 
 const PORT = Number.parseInt(process.env.PORT, 10) || 3000;
 const MAX_DURATION_SECONDS = 15 * 60;
@@ -250,18 +233,6 @@ client.on("qr", async (qr) => {
       service: "gmail",
       auth: { user: emailUser, pass: emailPass },
     });
-
-    await transporter.sendMail({
-      from: `"${botName}" <${emailUser}>`,
-      to: emailTo,
-      subject: `${botName} - WhatsApp QR Code`,
-      text: `Scan this QR code within 1 minute to link ${botName}.`,
-      attachments: [{ filename: "qrcode.png", content: qrPngBuffer }],
-    });
-    console.log(`✅ QR emailed to ${emailTo}`);
-  } catch (err) {
-    console.error("❌ Failed to send QR email:", err.message);
-  }
 });
 
 client.on("loading_screen", (percent, message) => {
