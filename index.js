@@ -3,7 +3,6 @@ const path = require("path");
 const http = require("http");
 require("dotenv").config({ path: path.join(__dirname, ".env") });
 const qrImage = require("qr-image");
-const nodemailer = require("nodemailer");
 const qrcode = require("qrcode-terminal");
 const ytSearch = require("yt-search");
 
@@ -15,8 +14,6 @@ const downloadMp3 = require("./bot-src/download-mp3");
 // ==========================================
 
 const botName = (process.env.BOT_NAME || "WhatsApp Music Bot").trim();
-
-
 const PORT = Number.parseInt(process.env.PORT, 10) || 3000;
 const MAX_DURATION_SECONDS = 15 * 60;
 const MAX_FILE_SIZE_MB = 20;
@@ -209,7 +206,7 @@ const client = new Client({
   },
 });
 
-client.on("qr", async (qr) => {
+client.on("qr", (qr) => {
   currentQr = qr;
   isClientReady = false;
   console.log("\nScan this QR code at /qr or below:\n");
@@ -218,21 +215,6 @@ client.on("qr", async (qr) => {
   } catch (err) {
     console.error("❌ Terminal QR error:", err.message);
   }
-
-  const validEmailConfig =
-    emailUser &&
-    emailPass &&
-    !emailUser.includes("your_email") &&
-    !emailPass.includes("your_app_password");
-
-  if (!validEmailConfig) return;
-
-  try {
-    const qrPngBuffer = qrImage.imageSync(qr, { type: "png" });
-    const transporter = nodemailer.createTransport({
-      service: "gmail",
-      auth: { user: emailUser, pass: emailPass },
-    });
 });
 
 client.on("loading_screen", (percent, message) => {
@@ -263,11 +245,11 @@ client.on("disconnected", (reason) => {
 
 client.on("message_create", async (msg) => {
   try {
-    if (!msg || !msg.body) return;
+    if (!msg || !msg.body || msg.fromMe) return;
     const body = msg.body.trim();
     if (!body.startsWith(".")) return;
 
-    const chatId = msg.fromMe ? msg.to : msg.from;
+    const chatId = msg.from;
     if (!chatId) return;
 
     const isGroup = chatId.endsWith("@g.us");
