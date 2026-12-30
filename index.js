@@ -129,7 +129,7 @@ const server = http.createServer((req, res) => {
           : currentQr
           ? "waiting_for_qr"
           : "initializing",
-        uptime: `${hours}h ${minutes}m${seconds}s`,
+        uptime: `${hours}h ${minutes}m ${seconds}s`,
         hasQr: !!currentQr,
         qrUrl: currentQr ? "/qr" : null,
       })
@@ -257,9 +257,81 @@ server.listen(PORT, "0.0.0.0", () => {
 
 const detectedChromePath = findChromePath();
 if (detectedChromePath) {
-  console.log(`🌐 Using Chrome/Chromium executable: ${detectedChromePath}`); } else { console.log("ℹ️ No system Chrome/Chromium found; falling back to Puppeteer default."); }  const puppeteerArgs = [ "--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-accelerated-2d-canvas", "--no-first-run", "--disable-gpu", ];  // --no-zygote and --single-process help on Linux/Render but can crash Chrome on Windows if (process.platform !== "win32") { puppeteerArgs.push("--no-zygote", "--single-process"); }  const client = new Client({ authStrategy: new LocalAuth({ clientId: "whatsapp-bot", dataPath: authDataPath, }),  puppeteer: { headless: true, executablePath: detectedChromePath, args: puppeteerArgs, }, });  // ========================================== // QR CODE // ==========================================  client.on("qr", async (qr) => { console.log("\n================================="); console.log("Scan this QR code with WhatsApp:"); console.log("=================================\n");  currentQr = qr;  try { qrcode.generate(qr, { small: true, }); } catch (qrErr) { console.error("❌ Failed to render QR in terminal:", qrErr.message); }  try { const validEmailConfig = emailUser && emailPass && !emailUser.includes("your_email") && !emailPass.includes("your_app_password");  if (!validEmailConfig) { console.log("ℹ️ Email credentials not configured; skipping QR email."); return; }  const qrPngBuffer = qrImage.imageSync(qr, { type: "png", });  const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: emailUser, pass: emailPass, }, });  await transporter.sendMail({ from: `"${botName}" <${emailUser}>`, to: emailTo, subject: `${botName} - WhatsApp QR Code`,
-      text:
-        `Hello,\n\nHere is your new WhatsApp Bot login QR Code.\nPlease scan it from WhatsApp within 1 minute.\n\nSent by ${botName}`,
+  console.log(`🌐 Using Chrome/Chromium executable: ${detectedChromePath}`);
+} else {
+  console.log("ℹ️ No system Chrome/Chromium found; falling back to Puppeteer default.");
+}
+
+const puppeteerArgs = [
+  "--no-sandbox",
+  "--disable-setuid-sandbox",
+  "--disable-dev-shm-usage",
+  "--disable-accelerated-2d-canvas",
+  "--no-first-run",
+  "--disable-gpu",
+];
+
+// --no-zygote and --single-process help on Linux/Render but can crash Chrome on Windows
+if (process.platform !== "win32") {
+  puppeteerArgs.push("--no-zygote", "--single-process");
+}
+
+const client = new Client({
+  authStrategy: new LocalAuth({
+    clientId: "whatsapp-bot",
+    dataPath: authDataPath,
+  }),
+  puppeteer: {
+    headless: true,
+    executablePath: detectedChromePath,
+    args: puppeteerArgs,
+  },
+});
+
+// ==========================================
+// QR CODE
+// ==========================================
+
+client.on("qr", async (qr) => {
+  console.log("\n=================================");
+  console.log("Scan this QR code with WhatsApp:");
+  console.log("=================================\n");
+
+  currentQr = qr;
+
+  try {
+    qrcode.generate(qr, { small: true });
+  } catch (qrErr) {
+    console.error("❌ Failed to render QR in terminal:", qrErr.message);
+  }
+
+  try {
+    const validEmailConfig =
+      emailUser &&
+      emailPass &&
+      !emailUser.includes("your_email") &&
+      !emailPass.includes("your_app_password");
+
+    if (!validEmailConfig) {
+      console.log("ℹ️ Email credentials not configured; skipping QR email.");
+      return;
+    }
+
+    const qrPngBuffer = qrImage.imageSync(qr, { type: "png" });
+
+    const transporter = nodemailer.createTransport({
+      service: "gmail",
+      auth: {
+        user: emailUser,
+        pass: emailPass,
+      },
+    });
+
+    await transporter.sendMail({
+      from: `"${botName}" <${emailUser}>`,
+      to: emailTo,
+      subject: `${botName} - WhatsApp QR Code`,
+      text: `Hello,\n\nHere is your new WhatsApp Bot login QR Code.\nPlease scan it from WhatsApp within 1 minute.\n\nSent by ${botName}`,
       attachments: [
         {
           filename: "qrcode.png",
@@ -279,7 +351,7 @@ if (detectedChromePath) {
 // ==========================================
 
 client.on("loading_screen", (percent, message) => {
-  console.log(`Loading: ${percent}\% -${message}`);
+  console.log(`Loading: ${percent}% - ${message}`);
 });
 
 // ==========================================
@@ -307,9 +379,77 @@ client.on("ready", () => {
   currentQr = null;
 
   console.log("\n=================================");
-  console.log(`       ${botName} Ready`); console.log("=================================");  console.log("Commands:"); console.log(" .menu / .help  - Show menu"); console.log(" .play <song>   - Play a song"); console.log(" .tagall        - Tag everyone in group"); console.log(" .ping          - Check availability"); console.log(" .status        - Show uptime");  console.log("=================================\n"); });  // ========================================== // DISCONNECTED // ==========================================  client.on("disconnected", (reason) => { console.log("⚠️ WhatsApp disconnected:", reason); currentQr = null; });  // ========================================== // MESSAGE HANDLER // ==========================================  client.on("message_create", async (msg) => { try { if (!msg \vert{}\vert{} !msg.body) { return; }  const body = msg.body.trim();  if (!body.startsWith(".")) { return; }  const chatId = msg.fromMe ? msg.to : msg.from; if (!chatId) { return; }  const isGroup = chatId.endsWith("@g.us"); const lowerBody = body.toLowerCase();  // PING if (lowerBody === ".ping") { await msg.reply("🏓 pong"); return; }  // STATUS if (lowerBody === ".status") { const uptimeSec = Math.floor((Date.now() - startTime) / 1000); const hours = Math.floor(uptimeSec / 3600); const minutes = Math.floor((uptimeSec \% 3600) / 60); const seconds = uptimeSec \% 60;  await msg.reply( `*${botName} Status*\n\n` +
+  console.log(`       ${botName} Ready`);
+  console.log("=================================");
+
+  console.log("Commands:");
+  console.log(" .menu / .help  - Show menu");
+  console.log(" .play <song>   - Play a song");
+  console.log(" .tagall        - Tag everyone in group");
+  console.log(" .ping          - Check availability");
+  console.log(" .status        - Show uptime");
+
+  console.log("=================================\n");
+});
+
+// ==========================================
+// DISCONNECTED
+// ==========================================
+
+client.on("disconnected", (reason) => {
+  console.log("⚠️ WhatsApp disconnected:", reason);
+  currentQr = null;
+});
+
+// ==========================================
+// MESSAGE HANDLER
+// ==========================================
+
+client.on("message_create", async (msg) => {
+  try {
+    if (!msg || !msg.body) {
+      return;
+    }
+
+    const body = msg.body.trim();
+
+    if (!body.startsWith(".")) {
+      return;
+    }
+
+    const chatId = msg.fromMe ? msg.to : msg.from;
+    if (!chatId) {
+      return;
+    }
+
+    const isGroup = chatId.endsWith("@g.us");
+    const lowerBody = body.toLowerCase();
+
+    // PING
+    if (lowerBody === ".ping") {
+      await msg.reply("🏓 pong");
+      return;
+    }
+
+    // STATUS
+    if (lowerBody === ".status") {
+      const uptimeSec = Math.floor((Date.now() - startTime) / 1000);
+      const hours = Math.floor(uptimeSec / 3600);
+      const minutes = Math.floor((uptimeSec % 3600) / 60);
+      const seconds = uptimeSec % 60;
+
+      await msg.reply(
+        `*${botName} Status*\n\n` +
         `🟢 Online\n` +
-        `⏱️ Uptime: ${hours}h${minutes}m ${seconds}s` ); return; }  // MENU if (lowerBody === ".menu" \vert{}\vert{} lowerBody === ".help") { const menuText = `*${botName}*\n\n` +
+        `⏱️ Uptime: ${hours}h ${minutes}m ${seconds}s`
+      );
+      return;
+    }
+
+    // MENU
+    if (lowerBody === ".menu" || lowerBody === ".help") {
+      const menuText =
+        `*${botName}*\n\n` +
         `*Commands:*\n\n` +
         `🎵 *.play <song name>*\n` +
         `Search YouTube and send the song as MP3.\n\n` +
@@ -360,7 +500,11 @@ client.on("ready", () => {
 
           mentions.push(id);
           const username = participant.id?.user || "member";
-          text += `@${username} `; }  await chat.sendMessage(text, { mentions }); console.log(`✅ Tagged ${mentions.length} members.`);
+          text += `@${username} `;
+        }
+
+        await chat.sendMessage(text, { mentions });
+        console.log(`✅ Tagged ${mentions.length} members.`);
       } catch (error) {
         console.error("❌ Tagall error:", error);
         try {
@@ -399,7 +543,8 @@ client.on("ready", () => {
         }
 
         const song = searchResults.videos[0];
-        console.log(`🎵 Found: ${song.title}`); console.log(`🔗 URL: ${song.url}`);
+        console.log(`🎵 Found: ${song.title}`);
+        console.log(`🔗 URL: ${song.url}`);
 
         const duration = Number(song.duration?.seconds || 0);
 
@@ -414,7 +559,13 @@ client.on("ready", () => {
           await msg.reply(
             `❌ Song is too long.\n\n` +
             `Duration: ${song.duration.timestamp}\n` +
-            `Limit: ${MAX_DURATION_SECONDS / 60} minutes.` ); return; }  await safeReact(msg, "⬇️"); console.log(`⬇️ Downloading: ${song.title}`);
+            `Limit: ${MAX_DURATION_SECONDS / 60} minutes.`
+          );
+          return;
+        }
+
+        await safeReact(msg, "⬇️");
+        console.log(`⬇️ Downloading: ${song.title}`);
 
         filePath = await downloadMp3(song.url);
 
@@ -434,13 +585,31 @@ client.on("ready", () => {
           await safeReact(msg, "❌");
           await msg.reply(
             `❌ File is too large.\n\n` +
-            `Size: ${sizeMB.toFixed(2)} MB\n` + `Limit: ${MAX_FILE_SIZE_MB} MB`
+            `Size: ${sizeMB.toFixed(2)} MB\n` +
+            `Limit: ${MAX_FILE_SIZE_MB} MB`
           );
           return;
         }
 
         await safeReact(msg, "✅");
-        console.log(`📤 Sending: ${song.title}`);  const media = MessageMedia.fromFilePath(filePath);  try { await msg.reply(media, undefined, { sendAudioAsVoice: false, }); } catch (replyError) { console.warn( "⚠️ msg.reply failed, trying client.sendMessage fallback:", replyError.message );  await client.sendMessage(chatId, media, { sendAudioAsVoice: false }); }  console.log(`✅ Sent: ${song.title}`);
+        console.log(`📤 Sending: ${song.title}`);
+
+        const media = MessageMedia.fromFilePath(filePath);
+
+        try {
+          await msg.reply(media, undefined, {
+            sendAudioAsVoice: false,
+          });
+        } catch (replyError) {
+          console.warn(
+            "⚠️ msg.reply failed, trying client.sendMessage fallback:",
+            replyError.message
+          );
+
+          await client.sendMessage(chatId, media, { sendAudioAsVoice: false });
+        }
+
+        console.log(`✅ Sent: ${song.title}`);
       } catch (error) {
         console.error("❌ Play command error:", error);
         await safeReact(msg, "❌");
