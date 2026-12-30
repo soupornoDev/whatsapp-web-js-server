@@ -7,12 +7,7 @@ const nodemailer = require("nodemailer");
 const qrcode = require("qrcode-terminal");
 const ytSearch = require("yt-search");
 
-const {
-  Client,
-  LocalAuth,
-  MessageMedia,
-} = require("whatsapp-web.js");
-
+const { Client, LocalAuth, MessageMedia } = require("whatsapp-web.js");
 const downloadMp3 = require("./bot-src/download-mp3");
 
 // ==========================================
@@ -39,30 +34,28 @@ const emailTo = (
   emailUser
 ).trim();
 
-const PORT = parseInt(process.env.PORT, 10) || 3000;
+const PORT = Number.parseInt(process.env.PORT, 10) || 3000;
 const MAX_DURATION_SECONDS = 15 * 60;
 const MAX_FILE_SIZE_MB = 20;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 
 let currentQr = null;
+let isClientReady = false;
 const startTime = Date.now();
 
-// Persistent session folder (supports Render Persistent Disk via DATA_PATH)
+// Persistent session folder (mount a Render Disk at DATA_PATH to keep QR login across restarts)
 const authDataPath =
   process.env.DATA_PATH ||
   process.env.SESSION_DIR ||
   path.join(__dirname, ".wwebjs_auth");
 
-// Auto-detect Chrome/Chromium on both Linux (Docker/Render) and Windows
 const findChromePath = () => {
-  if (process.env.CHROME_BIN && fs.existsSync(process.env.CHROME_BIN)) {
-    return process.env.CHROME_BIN;
-  }
-  if (
-    process.env.PUPPETEER_EXECUTABLE_PATH &&
-    fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)
-  ) {
-    return process.env.PUPPETEER_EXECUTABLE_PATH;
+  const envCandidates = [
+    process.env.CHROME_BIN,
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+  ];
+  for (const p of envCandidates) {
+    if (p && fs.existsSync(p)) return p;
   }
 
   const candidatePaths =
@@ -83,24 +76,28 @@ const findChromePath = () => {
         ];
 
   for (const p of candidatePaths) {
-    if (p && fs.existsSync(p)) {
-      return p;
-    }
+    if (p && fs.existsSync(p)) return p;
   }
 
   return undefined;
 };
 
-// Helper to safely react without breaking execution if reactions fail
 const safeReact = async (msg, emoji) => {
   try {
     if (msg && typeof msg.react === "function") {
       await msg.react(emoji);
     }
-  } catch (err) {
-    // Reactions are non-essential; ignore errors so message processing continues
+  } catch {
+    // Ignore reaction errors
   }
 };
+
+const escapeHtml = (str = "") =>
+  String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 
 // ==========================================
 // HTTP SERVER (RENDER HEALTH CHECK & WEB QR)
@@ -109,137 +106,80 @@ const safeReact = async (msg, emoji) => {
 const server = http.createServer((req, res) => {
   const url = req.url ? req.url.split("?")[0] : "/";
 
-  // Health check endpoint for Render monitoring
   if (url === "/" || url === "/health") {
-    res.writeHead(200, {
-      "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-    });
     const uptimeSec = Math.floor((Date.now() - startTime) / 1000);
     const hours = Math.floor(uptimeSec / 3600);
     const minutes = Math.floor((uptimeSec % 3600) / 60);
     const seconds = uptimeSec % 60;
 
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": "*",
+    });
+
     return res.end(
       JSON.stringify({
         status: "ok",
         bot: botName,
-        whatsappStatus: client.info
+        whatsappStatus: isClientReady
           ? "ready"
           : currentQr
           ? "waiting_for_qr"
           : "initializing",
         uptime: `${hours}h ${minutes}m ${seconds}s`,
-        hasQr: !!currentQr,
+        hasQr: Boolean(currentQr),
         qrUrl: currentQr ? "/qr" : null,
       })
     );
   }
 
-  // QR Code Image (raw PNG)
   if (url === "/qr.png") {
-    if (currentQr) {
-      try {
-        const qrPngBuffer = qrImage.imageSync(currentQr, { type: "png" });
-        res.writeHead(200, {
-          "Content-Type": "image/png",
-          "Cache-Control": "no-store, no-cache, must-revalidate",
-        });
-        return res.end(qrPngBuffer);
-      } catch (e) {
-        res.writeHead(500, { "Content-Type": "text/plain" });
-        return res.end("Error generating QR image");
-      }
-    } else {
+    if (!currentQr) {
       res.writeHead(404, { "Content-Type": "text/plain" });
       return res.end("QR Code not available or client is already authenticated.");
     }
+    try {
+      const qrPngBuffer = qrImage.imageSync(currentQr, { type: "png" });
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      });
+      return res.end(qrPngBuffer);
+    } catch {
+      res.writeHead(500, { "Content-Type": "text/plain" });
+      return res.end("Error generating QR image");
+    }
   }
 
-  // QR Web Page for convenient phone scanning in browser
   if (url === "/qr") {
     res.writeHead(200, {
-      "Content-Type": "text/html",
+      "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store, no-cache, must-revalidate",
     });
 
-    if (client.info) {
-      return res.end(`
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-          <meta charset="UTF-8">
-          <title>${botName} - Online</title>
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #0f172a; color: #fff; text-align: center; }
-            .card { background: #1e293b; padding: 2.5rem 2rem; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); max-width: 420px; width: 90%; }
-            h1 { color: #22c55e; margin: 0 0 1rem 0; font-size: 1.8rem; }
-            p { color: #94a3b8; line-height: 1.5; margin: 0; }
-          </style>
-        </head>
-        <body>
-          <div class="card">
-            <h1>✅ Bot Online</h1>
-            <p><strong>${botName}</strong> is authenticated and actively listening for commands!</p>
-          </div>
-        </body>
-        </html>
-      `);
-    } else if (currentQr) {
-      return res.end(`
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-          <meta charset="UTF-8">
-          <title>${botName} - Scan QR Code</title>
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <meta http-equiv="refresh" content="20">
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #0f172a; color: #fff; text-align: center; }
-            .card { background: #1e293b; padding: 2rem; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); max-width: 420px; width: 90%; }
-            h1 { color: #38bdf8; margin: 0 0 0.5rem 0; font-size: 1.6rem; }
-            p { color: #94a3b8; font-size: 0.95rem; margin: 0.5rem 0 1rem 0; }
-            img { background: #fff; padding: 12px; border-radius: 12px; width: 250px; height: 250px; display: block; margin: 0 auto; }
-            .badge { display: inline-block; background: #334155; color: #cbd5e1; padding: 6px 14px; border-radius: 20px; font-size: 0.8rem; margin-top: 1rem; }
-          </style>
-        </head>
-        <body>
-          <div class="card">
-            <h1>Scan with WhatsApp</h1>
-            <p>Open WhatsApp &gt; Settings &gt; Linked Devices &gt; Link a Device</p>
-            <img src="/qr.png?t=${Date.now()}" alt="WhatsApp QR Code" />
-            <br />
-            <span class="badge">🔄 Auto-refreshes every 20 seconds</span>
-          </div>
-        </body>
-        </html>
-      `);
-    } else {
-      return res.end(`
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-          <meta charset="UTF-8">
-          <title>${botName} - Starting</title>
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <meta http-equiv="refresh" content="5">
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #0f172a; color: #fff; text-align: center; }
-            .card { background: #1e293b; padding: 2.5rem 2rem; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); max-width: 420px; width: 90%; }
-            h1 { color: #f59e0b; margin: 0 0 1rem 0; font-size: 1.6rem; }
-            p { color: #94a3b8; margin: 0; }
-          </style>
-        </head>
-        <body>
-          <div class="card">
-            <h1>⏳ Initializing...</h1>
-            <p>Starting WhatsApp client. The QR code will appear here shortly.</p>
-          </div>
-        </body>
-        </html>
-      `);
+    const safeBotName = escapeHtml(botName);
+
+    if (isClientReady) {
+      return res.end(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>${safeBotName} - Online</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#fff;text-align:center}.card{background:#1e293b;padding:2.5rem 2rem;border-radius:16px;max-width:420px;width:90%}h1{color:#22c55e;margin:0 0 1rem}p{color:#94a3b8}</style>
+</head><body><div class="card"><h1>✅ Bot Online</h1><p><strong>${safeBotName}</strong> is authenticated and listening.</p></div></body></html>`);
     }
+
+    if (currentQr) {
+      return res.end(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>${safeBotName} - Scan QR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="20">
+<style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#fff;text-align:center}.card{background:#1e293b;padding:2rem;border-radius:16px;max-width:420px;width:90%}h1{color:#38bdf8;margin:0 0 .5rem}p{color:#94a3b8}img{background:#fff;padding:12px;border-radius:12px;width:250px;height:250px;display:block;margin:1rem auto}</style>
+</head><body><div class="card"><h1>Scan with WhatsApp</h1><p>Linked Devices &gt; Link a Device</p><img src="/qr.png?t=${Date.now()}" alt="WhatsApp QR Code" /></div></body></html>`);
+    }
+
+    return res.end(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>${safeBotName} - Starting</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="5">
+<style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#fff;text-align:center}.card{background:#1e293b;padding:2.5rem 2rem;border-radius:16px;max-width:420px;width:90%}h1{color:#f59e0b;margin:0 0 1rem}p{color:#94a3b8}</style>
+</head><body><div class="card"><h1>⏳ Initializing...</h1><p>Starting WhatsApp client. QR will appear shortly.</p></div></body></html>`);
   }
 
   res.writeHead(404, { "Content-Type": "text/plain" });
@@ -248,7 +188,6 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`🌐 HTTP health server listening on 0.0.0.0:${PORT}`);
-  console.log(`👉 Open http://localhost:${PORT}/qr to view the QR code in browser`);
 });
 
 // ==========================================
@@ -256,11 +195,11 @@ server.listen(PORT, "0.0.0.0", () => {
 // ==========================================
 
 const detectedChromePath = findChromePath();
-if (detectedChromePath) {
-  console.log(`🌐 Using Chrome/Chromium executable: ${detectedChromePath}`);
-} else {
-  console.log("ℹ️ No system Chrome/Chromium found; falling back to Puppeteer default.");
-}
+console.log(
+  detectedChromePath
+    ? `🌐 Using browser executable: ${detectedChromePath}`
+    : "ℹ️ Using Puppeteer-managed browser executable."
+);
 
 const puppeteerArgs = [
   "--no-sandbox",
@@ -271,9 +210,8 @@ const puppeteerArgs = [
   "--disable-gpu",
 ];
 
-// --no-zygote and --single-process help on Linux/Render but can crash Chrome on Windows
 if (process.platform !== "win32") {
-  puppeteerArgs.push("--no-zygote", "--single-process");
+  puppeteerArgs.push("--no-zygote");
 }
 
 const client = new Client({
@@ -288,387 +226,233 @@ const client = new Client({
   },
 });
 
-// ==========================================
-// QR CODE
-// ==========================================
-
 client.on("qr", async (qr) => {
-  console.log("\n=================================");
-  console.log("Scan this QR code with WhatsApp:");
-  console.log("=================================\n");
-
   currentQr = qr;
-
+  isClientReady = false;
+  console.log("\nScan this QR code at /qr or below:\n");
   try {
     qrcode.generate(qr, { small: true });
-  } catch (qrErr) {
-    console.error("❌ Failed to render QR in terminal:", qrErr.message);
+  } catch (err) {
+    console.error("❌ Terminal QR error:", err.message);
   }
 
+  const validEmailConfig =
+    emailUser &&
+    emailPass &&
+    !emailUser.includes("your_email") &&
+    !emailPass.includes("your_app_password");
+
+  if (!validEmailConfig) return;
+
   try {
-    const validEmailConfig =
-      emailUser &&
-      emailPass &&
-      !emailUser.includes("your_email") &&
-      !emailPass.includes("your_app_password");
-
-    if (!validEmailConfig) {
-      console.log("ℹ️ Email credentials not configured; skipping QR email.");
-      return;
-    }
-
     const qrPngBuffer = qrImage.imageSync(qr, { type: "png" });
-
     const transporter = nodemailer.createTransport({
       service: "gmail",
-      auth: {
-        user: emailUser,
-        pass: emailPass,
-      },
+      auth: { user: emailUser, pass: emailPass },
     });
 
     await transporter.sendMail({
       from: `"${botName}" <${emailUser}>`,
       to: emailTo,
       subject: `${botName} - WhatsApp QR Code`,
-      text: `Hello,\n\nHere is your new WhatsApp Bot login QR Code.\nPlease scan it from WhatsApp within 1 minute.\n\nSent by ${botName}`,
-      attachments: [
-        {
-          filename: "qrcode.png",
-          content: qrPngBuffer,
-        },
-      ],
+      text: `Scan this QR code within 1 minute to link ${botName}.`,
+      attachments: [{ filename: "qrcode.png", content: qrPngBuffer }],
     });
-
-    console.log(`✅ QR Code sent to email (${emailTo}) successfully!`);
-  } catch (error) {
-    console.error("❌ Failed to send QR Code email:", error.message);
+    console.log(`✅ QR emailed to ${emailTo}`);
+  } catch (err) {
+    console.error("❌ Failed to send QR email:", err.message);
   }
 });
-
-// ==========================================
-// LOADING
-// ==========================================
 
 client.on("loading_screen", (percent, message) => {
   console.log(`Loading: ${percent}% - ${message}`);
 });
 
-// ==========================================
-// AUTHENTICATED
-// ==========================================
-
 client.on("authenticated", () => {
   currentQr = null;
-  console.log("✅ WhatsApp authenticated successfully.");
+  console.log("✅ WhatsApp authenticated.");
 });
-
-// ==========================================
-// AUTH FAILURE
-// ==========================================
 
 client.on("auth_failure", (message) => {
-  console.error("❌ Authentication failed:", message);
+  isClientReady = false;
+  console.error("❌ Auth failure:", message);
 });
-
-// ==========================================
-// READY
-// ==========================================
 
 client.on("ready", () => {
   currentQr = null;
-
-  console.log("\n=================================");
-  console.log(`       ${botName} Ready`);
-  console.log("=================================");
-
-  console.log("Commands:");
-  console.log(" .menu / .help  - Show menu");
-  console.log(" .play <song>   - Play a song");
-  console.log(" .tagall        - Tag everyone in group");
-  console.log(" .ping          - Check availability");
-  console.log(" .status        - Show uptime");
-
-  console.log("=================================\n");
+  isClientReady = true;
+  console.log(`✅ ${botName} is ready.`);
 });
-
-// ==========================================
-// DISCONNECTED
-// ==========================================
 
 client.on("disconnected", (reason) => {
-  console.log("⚠️ WhatsApp disconnected:", reason);
+  isClientReady = false;
   currentQr = null;
+  console.warn("⚠️ Disconnected:", reason);
 });
-
-// ==========================================
-// MESSAGE HANDLER
-// ==========================================
 
 client.on("message_create", async (msg) => {
   try {
-    if (!msg || !msg.body) {
-      return;
-    }
-
+    if (!msg || !msg.body) return;
     const body = msg.body.trim();
-
-    if (!body.startsWith(".")) {
-      return;
-    }
+    if (!body.startsWith(".")) return;
 
     const chatId = msg.fromMe ? msg.to : msg.from;
-    if (!chatId) {
-      return;
-    }
+    if (!chatId) return;
 
     const isGroup = chatId.endsWith("@g.us");
     const lowerBody = body.toLowerCase();
 
-    // PING
     if (lowerBody === ".ping") {
       await msg.reply("🏓 pong");
       return;
     }
 
-    // STATUS
     if (lowerBody === ".status") {
       const uptimeSec = Math.floor((Date.now() - startTime) / 1000);
-      const hours = Math.floor(uptimeSec / 3600);
-      const minutes = Math.floor((uptimeSec % 3600) / 60);
-      const seconds = uptimeSec % 60;
+      const h = Math.floor(uptimeSec / 3600);
+      const m = Math.floor((uptimeSec % 3600) / 60);
+      const s = uptimeSec % 60;
+      await msg.reply(`*${botName} Status*\n\n🟢 Online\n⏱️ Uptime: ${h}h ${m}m ${s}s`);
+      return;
+    }
 
+    if (lowerBody === ".menu" || lowerBody === ".help") {
       await msg.reply(
-        `*${botName} Status*\n\n` +
-        `🟢 Online\n` +
-        `⏱️ Uptime: ${hours}h ${minutes}m ${seconds}s`
+        `*${botName}*\n\n` +
+          `🎵 *.play <song name>*\n` +
+          `👥 *.tagall*\n` +
+          `🏓 *.ping*\n` +
+          `📊 *.status*\n` +
+          `📖 *.menu* / *.help*\n\n` +
+          `_Limit: ${MAX_DURATION_SECONDS / 60} min / ${MAX_FILE_SIZE_MB} MB_`
       );
       return;
     }
 
-    // MENU
-    if (lowerBody === ".menu" || lowerBody === ".help") {
-      const menuText =
-        `*${botName}*\n\n` +
-        `*Commands:*\n\n` +
-        `🎵 *.play <song name>*\n` +
-        `Search YouTube and send the song as MP3.\n\n` +
-        `👥 *.tagall*\n` +
-        `Mention everyone in the group.\n\n` +
-        `🏓 *.ping*\n` +
-        `Check bot availability.\n\n` +
-        `📊 *.status*\n` +
-        `Show bot uptime.\n\n` +
-        `📖 *.menu* / *.help*\n` +
-        `Show this menu.\n\n` +
-        `_Download limit: ${MAX_DURATION_SECONDS / 60} minutes / ${MAX_FILE_SIZE_MB} MB_`;
-
-      await msg.reply(menuText);
-      return;
-    }
-
-    // TAG ALL (Group only)
     if (lowerBody === ".tagall") {
       if (!isGroup) {
         await msg.reply("❌ This command only works in groups.");
         return;
       }
-
-      try {
-        const chat = await msg.getChat();
-
-        if (!chat.isGroup) {
-          await msg.reply("❌ This command only works in groups.");
-          return;
-        }
-
-        const participants = chat.participants || [];
-
-        if (participants.length === 0) {
-          await msg.reply("❌ No group members found.");
-          return;
-        }
-
-        const mentions = [];
-        let text = `📢 *Attention Everyone!*\n\n`;
-
-        for (const participant of participants) {
-          const id = participant.id?._serialized;
-          if (!id) {
-            continue;
-          }
-
-          mentions.push(id);
-          const username = participant.id?.user || "member";
-          text += `@${username} `;
-        }
-
-        await chat.sendMessage(text, { mentions });
-        console.log(`✅ Tagged ${mentions.length} members.`);
-      } catch (error) {
-        console.error("❌ Tagall error:", error);
-        try {
-          await msg.reply("❌ Failed to tag all members.");
-        } catch {}
+      const chat = await msg.getChat();
+      const participants = chat.participants || [];
+      if (!participants.length) {
+        await msg.reply("❌ No group members found.");
+        return;
       }
-
+      const mentions = [];
+      let text = "📢 *Attention Everyone!*\n\n";
+      for (const p of participants) {
+        const id = p.id?._serialized;
+        if (!id) continue;
+        mentions.push(id);
+        text += `@${p.id?.user || "member"} `;
+      }
+      await chat.sendMessage(text, { mentions });
       return;
     }
 
-    // PLAY
     if (lowerBody === ".play" || lowerBody.startsWith(".play ")) {
       const songName = body.slice(5).trim();
-
       if (!songName) {
         await msg.reply("❌ Usage: .play <song name>");
         return;
       }
 
       let filePath = null;
-
       try {
-        console.log(`🔍 Searching for: ${songName}`);
         await safeReact(msg, "🔍");
-
         const searchResults = await ytSearch(songName);
-
-        if (
-          !searchResults ||
-          !searchResults.videos ||
-          searchResults.videos.length === 0
-        ) {
+        const song = searchResults?.videos?.[0];
+        if (!song) {
           await safeReact(msg, "❌");
           await msg.reply("❌ Song not found.");
           return;
         }
 
-        const song = searchResults.videos[0];
-        console.log(`🎵 Found: ${song.title}`);
-        console.log(`🔗 URL: ${song.url}`);
-
         const duration = Number(song.duration?.seconds || 0);
-
-        if (duration <= 0) {
+        if (duration <= 0 || duration > MAX_DURATION_SECONDS) {
           await safeReact(msg, "❌");
-          await msg.reply("❌ Unable to determine song duration.");
-          return;
-        }
-
-        if (duration > MAX_DURATION_SECONDS) {
-          await safeReact(msg, "❌");
-          await msg.reply(
-            `❌ Song is too long.\n\n` +
-            `Duration: ${song.duration.timestamp}\n` +
-            `Limit: ${MAX_DURATION_SECONDS / 60} minutes.`
-          );
+          await msg.reply("❌ Invalid or too-long song duration.");
           return;
         }
 
         await safeReact(msg, "⬇️");
-        console.log(`⬇️ Downloading: ${song.title}`);
-
         filePath = await downloadMp3(song.url);
-
-        if (!filePath) {
-          throw new Error("Downloader did not return a file path.");
-        }
-
-        if (!fs.existsSync(filePath)) {
-          throw new Error("Downloaded file does not exist.");
+        if (!filePath || !fs.existsSync(filePath)) {
+          throw new Error("Downloaded file missing.");
         }
 
         const stats = fs.statSync(filePath);
-        const sizeMB = stats.size / (1024 * 1024);
-        console.log(`📦 File size: ${sizeMB.toFixed(2)} MB`);
-
         if (stats.size > MAX_FILE_SIZE_BYTES) {
           await safeReact(msg, "❌");
-          await msg.reply(
-            `❌ File is too large.\n\n` +
-            `Size: ${sizeMB.toFixed(2)} MB\n` +
-            `Limit: ${MAX_FILE_SIZE_MB} MB`
-          );
+          await msg.reply(`❌ File exceeds ${MAX_FILE_SIZE_MB} MB.`);
           return;
         }
 
         await safeReact(msg, "✅");
-        console.log(`📤 Sending: ${song.title}`);
-
         const media = MessageMedia.fromFilePath(filePath);
-
         try {
-          await msg.reply(media, undefined, {
-            sendAudioAsVoice: false,
-          });
-        } catch (replyError) {
-          console.warn(
-            "⚠️ msg.reply failed, trying client.sendMessage fallback:",
-            replyError.message
-          );
-
+          await msg.reply(media, undefined, { sendAudioAsVoice: false });
+        } catch {
           await client.sendMessage(chatId, media, { sendAudioAsVoice: false });
         }
-
-        console.log(`✅ Sent: ${song.title}`);
       } catch (error) {
-        console.error("❌ Play command error:", error);
+        console.error("❌ Play error:", error.message);
         await safeReact(msg, "❌");
-        try {
-          await msg.reply("❌ Failed to download or send the song.");
-        } catch {}
+        await msg.reply("❌ Failed to download or send the song.").catch(() => {});
       } finally {
         if (filePath && fs.existsSync(filePath)) {
-          try {
-            fs.unlinkSync(filePath);
-            console.log("🧹 Temporary MP3 deleted.");
-          } catch (cleanupError) {
-            console.error("❌ Cleanup error:", cleanupError.message);
-          }
+          fs.unlinkSync(filePath);
         }
       }
-
       return;
     }
 
-    // UNKNOWN COMMAND
     const command = body.split(/\s+/)[0];
-
     if (command.startsWith(".")) {
-      await msg.reply(
-        `❌ Unknown command: ${command}\n\n` +
-        `Type *.menu* to see available commands.`
-      );
+      await msg.reply(`❌ Unknown command: ${command}\nType *.menu* for help.`);
     }
   } catch (error) {
-    console.error("❌ Error processing message:", error);
+    console.error("❌ Message handler error:", error.message);
   }
 });
 
 // ==========================================
-// INITIALIZE WITH AUTO RECOVERY
+// PROCESS GUARDS & INIT
 // ==========================================
 
-console.log(`🚀 Starting ${botName}...`);
+process.on("unhandledRejection", (err) => {
+  console.error("Unhandled rejection:", err);
+});
 
-client.initialize().catch(async (err) => {
-  console.error("❌ Failed to initialize WhatsApp client:", err.message || err);
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception:", err);
+});
 
-  const isCorruptedSession =
-    err.message &&
-    (err.message.includes("Socket") ||
-      err.message.includes("Evaluation failed") ||
-      err.message.includes("auth timeout") ||
-      err.message.includes("Protocol error"));
-
-  if (isCorruptedSession) {
-    console.warn("⚠️ Corrupted or stale session detected in .wwebjs_auth. Cleaning up...");
-    try {
-      if (fs.existsSync(authDataPath)) {
-        fs.rmSync(authDataPath, { recursive: true, force: true });
-        console.log("🧹 .wwebjs_auth removed. Please restart the bot to scan a fresh QR code.");
+async function startClient() {
+  try {
+    console.log(`🚀 Starting ${botName}...`);
+    await client.initialize();
+  } catch (err) {
+    console.error("❌ Failed to initialize client:", err?.message || err);
+    const msg = String(err?.message || "");
+    if (
+      msg.includes("Socket") ||
+      msg.includes("Evaluation failed") ||
+      msg.includes("auth timeout") ||
+      msg.includes("Protocol error")
+    ) {
+      try {
+        if (fs.existsSync(authDataPath)) {
+          fs.rmSync(authDataPath, { recursive: true, force: true });
+          console.log("🧹 Cleared corrupted auth folder.");
+        }
+      } catch (cleanErr) {
+        console.error("Cleanup failed:", cleanErr.message);
       }
-    } catch (cleanErr) {
-      console.error("Failed to clean auth directory:", cleanErr.message);
     }
   }
-});
+}
+
+startClient();
