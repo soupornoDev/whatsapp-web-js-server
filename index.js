@@ -42,8 +42,7 @@ const emailTo = (
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 const MAX_DURATION_SECONDS = 15 * 60;
 const MAX_FILE_SIZE_MB = 20;
-const MAX_FILE_SIZE_BYTES =
-  MAX_FILE_SIZE_MB * 1024 * 1024;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 
 let currentQr = null;
 const startTime = Date.now();
@@ -53,6 +52,32 @@ const authDataPath =
   process.env.DATA_PATH ||
   process.env.SESSION_DIR ||
   path.join(__dirname, ".wwebjs_auth");
+
+// Auto-detect installed Chrome on Windows if no env variable is set
+const findChromePath = () => {
+  if (process.env.CHROME_BIN || process.env.PUPPETEER_EXECUTABLE_PATH) {
+    return process.env.CHROME_BIN || process.env.PUPPETEER_EXECUTABLE_PATH;
+  }
+
+  if (process.platform === "win32") {
+    const possiblePaths = [
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+      path.join(
+        process.env.LOCALAPPDATA || "",
+        "Google\\Chrome\\Application\\chrome.exe"
+      ),
+    ];
+
+    for (const p of possiblePaths) {
+      if (fs.existsSync(p)) {
+        return p;
+      }
+    }
+  }
+
+  return undefined;
+};
 
 // Helper to safely react without breaking execution if reactions fail
 const safeReact = async (msg, emoji) => {
@@ -218,6 +243,25 @@ server.listen(PORT, "0.0.0.0", () => {
 // WHATSAPP CLIENT
 // ==========================================
 
+const detectedChromePath = findChromePath();
+if (detectedChromePath) {
+  console.log(`🌐 Using Chrome executable: ${detectedChromePath}`);
+}
+
+const puppeteerArgs = [
+  "--no-sandbox",
+  "--disable-setuid-sandbox",
+  "--disable-dev-shm-usage",
+  "--disable-accelerated-2d-canvas",
+  "--no-first-run",
+  "--disable-gpu",
+];
+
+// --no-zygote and --single-process help on Linux/Render but can crash Chrome on Windows
+if (process.platform !== "win32") {
+  puppeteerArgs.push("--no-zygote", "--single-process");
+}
+
 const client = new Client({
   authStrategy: new LocalAuth({
     clientId: "whatsapp-bot",
@@ -226,22 +270,8 @@ const client = new Client({
 
   puppeteer: {
     headless: true,
-
-    executablePath:
-      process.env.CHROME_BIN ||
-      process.env.PUPPETEER_EXECUTABLE_PATH ||
-      undefined,
-
-    args: [
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-      "--disable-dev-shm-usage",
-      "--disable-accelerated-2d-canvas",
-      "--no-first-run",
-      "--no-zygote",
-      "--disable-gpu",
-      "--single-process",
-    ],
+    executablePath: detectedChromePath,
+    args: puppeteerArgs,
   },
 });
 
@@ -272,9 +302,7 @@ client.on("qr", async (qr) => {
       !emailPass.includes("your_app_password");
 
     if (!validEmailConfig) {
-      console.log(
-        "ℹ️ Email credentials not configured; skipping QR email."
-      );
+      console.log("ℹ️ Email credentials not configured; skipping QR email.");
       return;
     }
 
@@ -296,7 +324,6 @@ client.on("qr", async (qr) => {
       subject: `${botName} - WhatsApp QR Code`,
       text:
         `Hello,\n\nHere is your new WhatsApp Bot login QR Code.\nPlease scan it from WhatsApp within 1 minute.\n\nSent by ${botName}`,
-
       attachments: [
         {
           filename: "qrcode.png",
@@ -305,14 +332,9 @@ client.on("qr", async (qr) => {
       ],
     });
 
-    console.log(
-      `✅ QR Code sent to email (${emailTo}) successfully!`
-    );
+    console.log(`✅ QR Code sent to email (${emailTo}) successfully!`);
   } catch (error) {
-    console.error(
-      "❌ Failed to send QR Code email:",
-      error.message
-    );
+    console.error("❌ Failed to send QR Code email:", error.message);
   }
 });
 
@@ -321,9 +343,7 @@ client.on("qr", async (qr) => {
 // ==========================================
 
 client.on("loading_screen", (percent, message) => {
-  console.log(
-    `Loading: ${percent}% - ${message}`
-  );
+  console.log(`Loading: ${percent}% - ${message}`);
 });
 
 // ==========================================
@@ -332,10 +352,7 @@ client.on("loading_screen", (percent, message) => {
 
 client.on("authenticated", () => {
   currentQr = null;
-
-  console.log(
-    "✅ WhatsApp authenticated successfully."
-  );
+  console.log("✅ WhatsApp authenticated successfully.");
 });
 
 // ==========================================
@@ -343,10 +360,7 @@ client.on("authenticated", () => {
 // ==========================================
 
 client.on("auth_failure", (message) => {
-  console.error(
-    "❌ Authentication failed:",
-    message
-  );
+  console.error("❌ Authentication failed:", message);
 });
 
 // ==========================================
@@ -375,11 +389,7 @@ client.on("ready", () => {
 // ==========================================
 
 client.on("disconnected", (reason) => {
-  console.log(
-    "⚠️ WhatsApp disconnected:",
-    reason
-  );
-
+  console.log("⚠️ WhatsApp disconnected:", reason);
   currentQr = null;
 });
 
@@ -408,7 +418,6 @@ client.on("message_create", async (msg) => {
     }
 
     const isGroup = chatId.endsWith("@g.us");
-
     const lowerBody = body.toLowerCase();
 
     // ==========================================
@@ -425,18 +434,9 @@ client.on("message_create", async (msg) => {
     // ==========================================
 
     if (lowerBody === ".status") {
-      const uptimeSec = Math.floor(
-        (Date.now() - startTime) / 1000
-      );
-
-      const hours = Math.floor(
-        uptimeSec / 3600
-      );
-
-      const minutes = Math.floor(
-        (uptimeSec % 3600) / 60
-      );
-
+      const uptimeSec = Math.floor((Date.now() - startTime) / 1000);
+      const hours = Math.floor(uptimeSec / 3600);
+      const minutes = Math.floor((uptimeSec % 3600) / 60);
       const seconds = uptimeSec % 60;
 
       await msg.reply(
@@ -444,7 +444,6 @@ client.on("message_create", async (msg) => {
         `🟢 Online\n` +
         `⏱️ Uptime: ${hours}h ${minutes}m ${seconds}s`
       );
-
       return;
     }
 
@@ -452,10 +451,7 @@ client.on("message_create", async (msg) => {
     // MENU
     // ==========================================
 
-    if (
-      lowerBody === ".menu" ||
-      lowerBody === ".help"
-    ) {
+    if (lowerBody === ".menu" || lowerBody === ".help") {
       const menuText =
         `*${botName}*\n\n` +
         `*Commands:*\n\n` +
@@ -481,9 +477,7 @@ client.on("message_create", async (msg) => {
 
     if (lowerBody === ".tagall") {
       if (!isGroup) {
-        await msg.reply(
-          "❌ This command only works in groups."
-        );
+        await msg.reply("❌ This command only works in groups.");
         return;
       }
 
@@ -491,59 +485,37 @@ client.on("message_create", async (msg) => {
         const chat = await msg.getChat();
 
         if (!chat.isGroup) {
-          await msg.reply(
-            "❌ This command only works in groups."
-          );
+          await msg.reply("❌ This command only works in groups.");
           return;
         }
 
         const participants = chat.participants || [];
 
         if (participants.length === 0) {
-          await msg.reply(
-            "❌ No group members found."
-          );
+          await msg.reply("❌ No group members found.");
           return;
         }
 
         const mentions = [];
-
-        let text =
-          `📢 *Attention Everyone!*\n\n`;
+        let text = `📢 *Attention Everyone!*\n\n`;
 
         for (const participant of participants) {
-          const id =
-            participant.id?._serialized;
-
+          const id = participant.id?._serialized;
           if (!id) {
             continue;
           }
 
           mentions.push(id);
-
-          const username =
-            participant.id?.user || "member";
-
+          const username = participant.id?.user || "member";
           text += `@${username} `;
         }
 
-        await chat.sendMessage(text, {
-          mentions,
-        });
-
-        console.log(
-          `✅ Tagged ${mentions.length} members.`
-        );
+        await chat.sendMessage(text, { mentions });
+        console.log(`✅ Tagged ${mentions.length} members.`);
       } catch (error) {
-        console.error(
-          "❌ Tagall error:",
-          error
-        );
-
+        console.error("❌ Tagall error:", error);
         try {
-          await msg.reply(
-            "❌ Failed to tag all members."
-          );
+          await msg.reply("❌ Failed to tag all members.");
         } catch {}
       }
 
@@ -554,36 +526,22 @@ client.on("message_create", async (msg) => {
     // PLAY
     // ==========================================
 
-    if (
-      lowerBody === ".play" ||
-      lowerBody.startsWith(".play ")
-    ) {
-      const songName = body
-        .slice(5)
-        .trim();
+    if (lowerBody === ".play" || lowerBody.startsWith(".play ")) {
+      const songName = body.slice(5).trim();
 
       if (!songName) {
-        await msg.reply(
-          "❌ Usage: .play <song name>"
-        );
+        await msg.reply("❌ Usage: .play <song name>");
         return;
       }
 
       let filePath = null;
 
       try {
-        // --------------------------------------
         // SEARCH
-        // --------------------------------------
-
-        console.log(
-          `🔍 Searching for: ${songName}`
-        );
-
+        console.log(`🔍 Searching for: ${songName}`);
         await safeReact(msg, "🔍");
 
-        const searchResults =
-          await ytSearch(songName);
+        const searchResults = await ytSearch(songName);
 
         if (
           !searchResults ||
@@ -591,133 +549,68 @@ client.on("message_create", async (msg) => {
           searchResults.videos.length === 0
         ) {
           await safeReact(msg, "❌");
-
-          await msg.reply(
-            "❌ Song not found."
-          );
-
+          await msg.reply("❌ Song not found.");
           return;
         }
 
-        const song =
-          searchResults.videos[0];
+        const song = searchResults.videos[0];
+        console.log(`🎵 Found: ${song.title}`);
+        console.log(`🔗 URL: ${song.url}`);
 
-        console.log(
-          `🎵 Found: ${song.title}`
-        );
-
-        console.log(
-          `🔗 URL: ${song.url}`
-        );
-
-        // --------------------------------------
         // DURATION CHECK
-        // --------------------------------------
+        const duration = Number(song.duration?.seconds || 0);
 
-        const duration =
-          Number(song.duration?.seconds || 0);
-
-        if (
-          duration <= 0
-        ) {
+        if (duration <= 0) {
           await safeReact(msg, "❌");
-
-          await msg.reply(
-            "❌ Unable to determine song duration."
-          );
-
+          await msg.reply("❌ Unable to determine song duration.");
           return;
         }
 
-        if (
-          duration > MAX_DURATION_SECONDS
-        ) {
+        if (duration > MAX_DURATION_SECONDS) {
           await safeReact(msg, "❌");
-
           await msg.reply(
             `❌ Song is too long.\n\n` +
             `Duration: ${song.duration.timestamp}\n` +
             `Limit: ${MAX_DURATION_SECONDS / 60} minutes.`
           );
-
           return;
         }
 
-        // --------------------------------------
         // DOWNLOAD
-        // --------------------------------------
-
         await safeReact(msg, "⬇️");
+        console.log(`⬇️ Downloading: ${song.title}`);
 
-        console.log(
-          `⬇️ Downloading: ${song.title}`
-        );
-
-        filePath =
-          await downloadMp3(song.url);
+        filePath = await downloadMp3(song.url);
 
         if (!filePath) {
-          throw new Error(
-            "Downloader did not return a file path."
-          );
+          throw new Error("Downloader did not return a file path.");
         }
 
-        // --------------------------------------
         // FILE EXISTS
-        // --------------------------------------
-
-        if (
-          !fs.existsSync(filePath)
-        ) {
-          throw new Error(
-            "Downloaded file does not exist."
-          );
+        if (!fs.existsSync(filePath)) {
+          throw new Error("Downloaded file does not exist.");
         }
 
-        // --------------------------------------
         // FILE SIZE
-        // --------------------------------------
+        const stats = fs.statSync(filePath);
+        const sizeMB = stats.size / (1024 * 1024);
+        console.log(`📦 File size: ${sizeMB.toFixed(2)} MB`);
 
-        const stats =
-          fs.statSync(filePath);
-
-        const sizeMB =
-          stats.size /
-          (1024 * 1024);
-
-        console.log(
-          `📦 File size: ${sizeMB.toFixed(2)} MB`
-        );
-
-        if (
-          stats.size >
-          MAX_FILE_SIZE_BYTES
-        ) {
+        if (stats.size > MAX_FILE_SIZE_BYTES) {
           await safeReact(msg, "❌");
-
           await msg.reply(
             `❌ File is too large.\n\n` +
             `Size: ${sizeMB.toFixed(2)} MB\n` +
             `Limit: ${MAX_FILE_SIZE_MB} MB`
           );
-
           return;
         }
 
-        // --------------------------------------
         // SEND
-        // --------------------------------------
-
         await safeReact(msg, "✅");
+        console.log(`📤 Sending: ${song.title}`);
 
-        console.log(
-          `📤 Sending: ${song.title}`
-        );
-
-        const media =
-          MessageMedia.fromFilePath(
-            filePath
-          );
+        const media = MessageMedia.fromFilePath(filePath);
 
         try {
           await msg.reply(media, undefined, {
@@ -729,49 +622,24 @@ client.on("message_create", async (msg) => {
             replyError.message
           );
 
-          await client.sendMessage(
-            chatId,
-            media,
-            { sendAudioAsVoice: false }
-          );
+          await client.sendMessage(chatId, media, { sendAudioAsVoice: false });
         }
 
-        console.log(
-          `✅ Sent: ${song.title}`
-        );
+        console.log(`✅ Sent: ${song.title}`);
       } catch (error) {
-        console.error(
-          "❌ Play command error:",
-          error
-        );
-
+        console.error("❌ Play command error:", error);
         await safeReact(msg, "❌");
-
         try {
-          await msg.reply(
-            "❌ Failed to download or send the song."
-          );
+          await msg.reply("❌ Failed to download or send the song.");
         } catch {}
       } finally {
-        // --------------------------------------
         // CLEANUP
-        // --------------------------------------
-
-        if (
-          filePath &&
-          fs.existsSync(filePath)
-        ) {
+        if (filePath && fs.existsSync(filePath)) {
           try {
             fs.unlinkSync(filePath);
-
-            console.log(
-              "🧹 Temporary MP3 deleted."
-            );
+            console.log("🧹 Temporary MP3 deleted.");
           } catch (cleanupError) {
-            console.error(
-              "❌ Cleanup error:",
-              cleanupError.message
-            );
+            console.error("❌ Cleanup error:", cleanupError.message);
           }
         }
       }
@@ -783,8 +651,7 @@ client.on("message_create", async (msg) => {
     // UNKNOWN COMMAND
     // ==========================================
 
-    const command =
-      body.split(/\s+/)[0];
+    const command = body.split(/\s+/)[0];
 
     if (command.startsWith(".")) {
       await msg.reply(
@@ -793,10 +660,7 @@ client.on("message_create", async (msg) => {
       );
     }
   } catch (error) {
-    console.error(
-      "❌ Error processing message:",
-      error
-    );
+    console.error("❌ Error processing message:", error);
   }
 });
 
@@ -804,9 +668,7 @@ client.on("message_create", async (msg) => {
 // INITIALIZE WITH AUTO RECOVERY
 // ==========================================
 
-console.log(
-  `🚀 Starting ${botName}...`
-);
+console.log(`🚀 Starting ${botName}...`);
 
 client.initialize().catch(async (err) => {
   console.error("❌ Failed to initialize WhatsApp client:", err.message || err);
